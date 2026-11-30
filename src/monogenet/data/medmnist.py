@@ -16,9 +16,9 @@ from typing import Any, Callable
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, Subset
 
-__all__ = ["DATASETS", "MedMNISTDataset", "load_split", "dataloaders"]
+__all__ = ["DATASETS", "MedMNISTDataset", "load_split", "dataloaders", "stratified_subset"]
 
 DATASETS = {"breastmnist": "BreastMNIST", "octmnist": "OCTMNIST"}
 SIZES = (28, 64, 128, 224)
@@ -106,3 +106,21 @@ def dataloaders(
             num_workers=num_workers,
         )
     return out
+
+
+def stratified_subset(dataset: MedMNISTDataset, fraction: float, seed: int = 0) -> Dataset:
+    """A class-balanced random subset keeping ``fraction`` of every class (at least 1 sample).
+
+    Deterministic given ``seed``; subsets of increasing ``fraction`` with the same seed
+    are nested (a larger fraction contains the smaller one).
+    """
+    if not 0 < fraction <= 1:
+        raise ValueError(f"fraction must be in (0, 1], got {fraction}")
+    labels = dataset.labels
+    g = torch.Generator().manual_seed(seed)
+    chosen: list[int] = []
+    for k in labels.unique().tolist():
+        idx = (labels == k).nonzero().flatten()
+        order = idx[torch.randperm(len(idx), generator=g)]
+        chosen += order[: max(1, round(fraction * len(idx)))].tolist()
+    return Subset(dataset, sorted(chosen))

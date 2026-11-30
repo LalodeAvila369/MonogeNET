@@ -6,7 +6,7 @@ import torch
 
 pytest.importorskip("medmnist")
 
-from monogenet.data import MedMNISTDataset, dataloaders, load_split  # noqa: E402
+from monogenet.data import MedMNISTDataset, dataloaders, load_split, stratified_subset  # noqa: E402
 
 
 @pytest.fixture
@@ -60,3 +60,16 @@ def test_validation(root) -> None:
         MedMNISTDataset("breastmnist", size=100, root=root)
     with pytest.raises(RuntimeError):
         MedMNISTDataset("breastmnist", "train", 224, root=root)  # file missing, no download
+
+
+def test_stratified_subset_balance_nesting_and_determinism(root) -> None:
+    ds = MedMNISTDataset("octmnist", "train", 64, root=root)  # 12 samples, 3 per class
+    half = stratified_subset(ds, 0.5, seed=1)
+    labels = [int(ds.labels[i]) for i in half.indices]
+    assert sorted(labels) == [0, 0, 1, 1, 2, 2, 3, 3]  # 2 of 3 per class (round(1.5) = 2)
+    assert half.indices == stratified_subset(ds, 0.5, seed=1).indices
+    assert set(stratified_subset(ds, 0.34, seed=1).indices) <= set(half.indices)  # nested
+    assert len(stratified_subset(ds, 1.0)) == 12 and len(stratified_subset(ds, 0.01)) == 4  # >= 1 per class
+    assert stratified_subset(ds, 0.5, seed=2).indices != half.indices
+    with pytest.raises(ValueError):
+        stratified_subset(ds, 0.0)
