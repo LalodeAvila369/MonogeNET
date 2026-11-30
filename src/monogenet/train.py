@@ -106,28 +106,56 @@ def evaluate(model: nn.Module, loader: Iterable, device: str = "cpu") -> dict[st
     return {"loss": float(loss), "acc": accuracy(z, y), "auc": auc_score(z, y)}
 
 
+def _save_atomic(obj: Any, path: str) -> None:
+    """``torch.save`` to a temporary file, then rename, so a crash never leaves a corrupt file."""
+    tmp = f"{path}.tmp"
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
 def fit(
     model: nn.Module,
     train: Iterable,
     val: Iterable | None = None,
     config: TrainConfig | None = None,
     on_epoch: Callable[[dict[str, Any]], None] | None = None,
+    checkpoint: str | None = None,
 ) -> list[dict[str, Any]]:
     """Train with Adam, a cosine schedule and cross-entropy; one record per epoch.
 
     With ``val``, the best-validation-AUC weights (ties: lowest val loss) are
     restored at the end. Records hold ``epoch``, ``train_loss`` and, with ``val``,
     ``val_loss``, ``val_acc`` and ``val_auc``.
+
+    ``checkpoint`` is a file path. After every epoch the full training state (model,
+    optimizer, scheduler, history, best weights, RNG states and the train loader's
+    shuffling generator) is saved there atomically, *before* ``on_epoch`` is called.
+    If the file already exists, training resumes after the last saved epoch and, on
+    CPU, produces the same result as an uninterrupted run. The file is left in place;
+    delete it once the run is finished.
     """
     cfg = config or TrainConfig()
-    set_seed(cfg.seed)
     model.to(cfg.device)
     opt = torch.optim.Adam(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(cfg.epochs, 1))
+    loader_gen = getattr(train, "generator", None)
     history: list[dict[str, Any]] = []
     best: tuple[float, float] | None = None
     best_state: dict[str, torch.Tensor] | None = None
-    for epoch in range(cfg.epochs):
+    if checkpoint is not None and os.path.exists(checkpoint):
+        ck = torch.load(checkpoint, map_location=cfg.device, weights_only=False)
+        model.load_state_dict(ck["model"])
+        opt.load_state_dict(ck["opt"])
+        sched.load_state_dict(ck["sched"])
+        history, best, best_state = ck["history"], ck["best"], ck["best_state"]
+        torch.set_rng_state(ck["rng"].cpu())
+        if loader_gen is not None and ck["loader_rng"] is not None:
+            loader_gen.set_state(ck["loader_rng"].cpu())
+        if torch.cuda.is_available() and ck["cuda_rng"] is not None:
+            torch.cuda.set_rng_state_all([t.cpu() for t in ck["cuda_rng"]])
+    else:
+        set_seed(cfg.seed)
+    for epoch in range(len(history), cfg.epochs):
         model.train()
         total, count = 0.0, 0
         for x, y in train:
@@ -147,6 +175,17 @@ def fit(
             if best is None or key > best:
                 best, best_state = key, {k: v.detach().clone() for k, v in model.state_dict().items()}
         history.append(rec)
+        if checkpoint is not None:
+            _save_atomic(
+                {
+                    "model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                    "history": history, "best": best, "best_state": best_state,
+                    "rng": torch.get_rng_state(),
+                    "loader_rng": loader_gen.get_state() if loader_gen is not None else None,
+                    "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+                },
+                checkpoint,
+            )
         if on_epoch is not None:
             on_epoch(rec)
     if best_state is not None:

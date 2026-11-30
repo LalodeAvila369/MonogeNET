@@ -99,3 +99,58 @@ def test_fit_restores_best_and_calls_callback() -> None:
 def test_fit_without_validation() -> None:
     hist = fit(_net(), _toy(), None, TrainConfig(epochs=2))
     assert "val_auc" not in hist[0] and np.isfinite(hist[0]["train_loss"])
+
+
+# ------------------------------------------------------------------------------ checkpoint / resume
+
+
+class _Crash(Exception):
+    pass
+
+
+def _shuffled_toy(seed: int = 0) -> DataLoader:
+    g = torch.Generator().manual_seed(seed)
+    y = torch.arange(64) % 2
+    x = torch.randn(64, 1, 8, 8, generator=g) * 0.3 + (y.float() * 2 - 1).view(-1, 1, 1, 1)
+    return DataLoader(TensorDataset(x, y.view(-1, 1)), batch_size=16, shuffle=True, generator=torch.Generator().manual_seed(7))
+
+
+def test_resume_after_crash_matches_uninterrupted_run(tmp_path) -> None:
+    cfg = TrainConfig(epochs=6, lr=0.05, seed=2)
+    set_seed(2)
+    ref_model = _net()
+    set_seed(2)
+    ref = fit(ref_model, _shuffled_toy(), _toy(seed=1), cfg)
+
+    ck = str(tmp_path / "ck.pt")
+
+    def crash_after_epoch_2(rec) -> None:
+        if rec["epoch"] == 2:
+            raise _Crash
+
+    set_seed(2)
+    model = _net()
+    with pytest.raises(_Crash):
+        fit(model, _shuffled_toy(), _toy(seed=1), cfg, on_epoch=crash_after_epoch_2, checkpoint=ck)
+    assert torch.load(ck, weights_only=False)["history"][-1]["epoch"] == 2  # saved before the callback ran
+
+    set_seed(2)
+    resumed_model = _net()  # fresh process: new model, new loader, same checkpoint
+    seen = []
+    resumed = fit(resumed_model, _shuffled_toy(), _toy(seed=1), cfg, on_epoch=seen.append, checkpoint=ck)
+    assert [r["epoch"] for r in seen] == [3, 4, 5]  # only the remaining epochs were trained
+    assert resumed == ref
+    assert all(torch.equal(a, b) for a, b in zip(ref_model.state_dict().values(), resumed_model.state_dict().values()))
+
+
+def test_checkpoint_of_finished_run_is_a_noop_resume(tmp_path) -> None:
+    cfg = TrainConfig(epochs=3, lr=0.05)
+    ck = str(tmp_path / "ck.pt")
+    model = _net()
+    first = fit(model, _toy(), _toy(seed=1), cfg, checkpoint=ck)
+    again_model = _net()
+    seen = []
+    again = fit(again_model, _toy(), _toy(seed=1), cfg, on_epoch=seen.append, checkpoint=ck)
+    assert seen == [] and again == first  # nothing left to train
+    assert all(torch.equal(a, b) for a, b in zip(model.state_dict().values(), again_model.state_dict().values()))
+    assert not (tmp_path / "ck.pt.tmp").exists()
