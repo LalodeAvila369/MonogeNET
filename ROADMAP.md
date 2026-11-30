@@ -44,7 +44,7 @@ One step per weekday, one commit per step. Tick each box when done.
 - [x] 31. CNN with PhaseBlocks replacing convolutions
 
 ## Phase 5: Experiments
-- [ ] 32. BreastMNIST training-set-size curves (10%, 25%, 50%, 100%)
+- [x] 32. BreastMNIST training-set-size curves (10%, 25%, 50%, 100%)
 - [ ] 33. OCTMNIST full-data comparison
 - [ ] 34. MedMNIST-C robustness evaluation (contrast, noise, blur)
 - [ ] 35. Ablation: PS vs PA vs PC vs all features
